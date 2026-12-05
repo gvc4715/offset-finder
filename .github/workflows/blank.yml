@@ -1,5 +1,5 @@
 
-name: Build Offset Finder APK
+name: Build Unity Metadata Inspector APK
 
 on:
   workflow_dispatch:
@@ -28,105 +28,76 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Find or extract Android project
+      - name: Extract corrected project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP="UnityMetadataInspector-project-fixed.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: Corrected project ZIP is missing!"
+            echo "Upload UnityMetadataInspector-project-fixed.zip to the repository root."
+            ls -la
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/android-project"
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/android-project"
+
+      - name: Find Gradle project
         id: locate
         shell: bash
         run: |
           set -euo pipefail
 
-          WORK="$RUNNER_TEMP/android-project"
-          mkdir -p "$WORK"
+          ROOT="$RUNNER_TEMP/android-project"
+          PROJECT=""
 
-          find_project() {
-            local root="$1"
-            local file
-            local dir
+          while IFS= read -r -d '' FILE; do
+            DIR="$(dirname "$FILE")"
 
-            while IFS= read -r -d '' file; do
-              dir="$(dirname "$file")"
+            if [ -f "$DIR/app/build.gradle.kts" ] || \
+               [ -f "$DIR/app/build.gradle" ]; then
+              PROJECT="$DIR"
+              break
+            fi
+          done < <(
+            find "$ROOT" -type f \
+              \( -name settings.gradle.kts -o -name settings.gradle \) \
+              -print0
+          )
 
-              if [ -f "$dir/app/build.gradle.kts" ] || \
-                 [ -f "$dir/app/build.gradle" ]; then
-                echo "$dir"
-                return 0
-              fi
-            done < <(
-              find "$root" \
-                -type d \( -name .git -o -name .gradle \) -prune -o \
-                -type f \( \
-                  -name settings.gradle.kts -o \
-                  -name settings.gradle \
-                \) -print0
-            )
-
-            return 1
-          }
-
-          PROJECT_DIR="$(find_project "$GITHUB_WORKSPACE" || true)"
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "No extracted Gradle project. Searching ZIP files..."
-
-            COUNT=0
-
-            while IFS= read -r -d '' ZIP_FILE; do
-              COUNT=$((COUNT + 1))
-
-              DEST="$WORK/archive-$COUNT"
-              mkdir -p "$DEST"
-
-              echo "Trying archive: $ZIP_FILE"
-
-              if ! unzip -q "$ZIP_FILE" -d "$DEST"; then
-                echo "Could not extract this archive. Skipping."
-                continue
-              fi
-
-              PROJECT_DIR="$(find_project "$DEST" || true)"
-
-              if [ -n "$PROJECT_DIR" ]; then
-                break
-              fi
-
-            done < <(
-              find "$GITHUB_WORKSPACE" \
-                -type d -name .git -prune -o \
-                -type f -iname '*.zip' -print0
-            )
-          fi
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Android project was not found."
-            echo "Repository contents:"
-            find "$GITHUB_WORKSPACE" -maxdepth 5 -type f
+          if [ -z "$PROJECT" ]; then
+            echo "ERROR: Gradle project not found inside ZIP."
+            find "$ROOT" -maxdepth 5 -type f
             exit 1
           fi
 
-          echo "FOUND ANDROID PROJECT: $PROJECT_DIR"
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Found project: $PROJECT"
+          echo "project_dir=$PROJECT" >> "$GITHUB_OUTPUT"
 
       - name: Build debug APK
         run: |
-          gradle --no-daemon \
+          gradle --no-daemon --stacktrace \
             -p "${{ steps.locate.outputs.project_dir }}" \
             assembleDebug
 
       - name: Verify APK
+        shell: bash
         run: |
+          set -euo pipefail
+
           APK="${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk"
 
-          if [ ! -f "$APK" ]; then
-            echo "APK was not generated!"
-            exit 1
-          fi
-
-          echo "APK BUILD SUCCESSFUL!"
+          test -f "$APK"
+          echo "APK successfully generated!"
           ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Offset-Finder-APK
+          name: UnityMetadataInspector-APK
           path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
