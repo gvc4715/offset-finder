@@ -8,6 +8,9 @@ on:
       - main
       - master
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build Android APK
@@ -28,24 +31,42 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Find corrected project ZIP
+        id: archive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP=$(find "$GITHUB_WORKSPACE" \
+            -type d -name .git -prune -o \
+            -type f \
+            -name "UnityMetadataInspector-project-fixed.zip" \
+            -print -quit)
+
+          if [ -z "$ZIP" ]; then
+            echo "Corrected project ZIP not found!"
+            echo "Available ZIP files:"
+            find "$GITHUB_WORKSPACE" -type f -iname '*.zip'
+            exit 1
+          fi
+
+          echo "Found: $ZIP"
+          echo "zip_path=$ZIP" >> "$GITHUB_OUTPUT"
+
       - name: Extract corrected project
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP="UnityMetadataInspector-project-fixed.zip"
-
-          if [ ! -f "$ZIP" ]; then
-            echo "ERROR: Corrected project ZIP is missing!"
-            echo "Upload UnityMetadataInspector-project-fixed.zip to the repository root."
-            ls -la
-            exit 1
-          fi
-
           mkdir -p "$RUNNER_TEMP/android-project"
-          unzip -q "$ZIP" -d "$RUNNER_TEMP/android-project"
 
-      - name: Find Gradle project
+          unzip -q \
+            "${{ steps.archive.outputs.zip_path }}" \
+            -d "$RUNNER_TEMP/android-project"
+
+          echo "Project extracted."
+
+      - name: Locate Gradle project
         id: locate
         shell: bash
         run: |
@@ -69,13 +90,34 @@ jobs:
           )
 
           if [ -z "$PROJECT" ]; then
-            echo "ERROR: Gradle project not found inside ZIP."
-            find "$ROOT" -maxdepth 5 -type f
+            echo "Gradle project not found."
+            find "$ROOT" -maxdepth 6 -type f
             exit 1
           fi
 
-          echo "Found project: $PROJECT"
+          echo "Android project: $PROJECT"
           echo "project_dir=$PROJECT" >> "$GITHUB_OUTPUT"
+
+      - name: Check corrected Kotlin source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SRC="${{ steps.locate.outputs.project_dir }}/app/src/main/java/com/example/unitymetadata/MainActivity.kt"
+
+          test -f "$SRC"
+
+          if ! grep -q 'import org.json.JSONArray' "$SRC"; then
+            echo "Missing JSONArray import in corrected source!"
+            exit 1
+          fi
+
+          if grep -q 'singleLine = true' "$SRC"; then
+            echo "Old singleLine property still exists!"
+            exit 1
+          fi
+
+          echo "Kotlin source checks passed."
 
       - name: Build debug APK
         run: |
@@ -90,8 +132,12 @@ jobs:
 
           APK="${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk"
 
-          test -f "$APK"
-          echo "APK successfully generated!"
+          if [ ! -f "$APK" ]; then
+            echo "APK was not generated!"
+            exit 1
+          fi
+
+          echo "APK BUILD SUCCESSFUL"
           ls -lh "$APK"
 
       - name: Upload APK
